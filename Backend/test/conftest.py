@@ -1,6 +1,6 @@
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -26,9 +26,37 @@ test_session = sessionmaker(
     bind=engine, class_=AsyncSession, expire_on_commit=False,
 )
 
+
+class FakeRedisState:
+    """In-memory stand-in for Redis DB 0 (blacklist), DB 1 (OTP), and DB 2 (SETNX locks)."""
+
+    def __init__(self):
+        self.blacklist: dict[str, int] = {}
+        self.otps: dict[str, str] = {}
+        self.locks: dict[str, str] = {}
+
+    def reset(self):
+        self.blacklist.clear()
+        self.otps.clear()
+        self.locks.clear()
+
+
+redis_state = FakeRedisState()
+
+
 async def get_session_override():
     async with test_session() as session:
         yield session
+
+
+@pytest_asyncio.fixture(scope="session")
+async def redis_store():
+    return redis_state
+
+
+@pytest_asyncio.fixture(scope="session")
+async def db_session_factory():
+    return test_session
 
 
 @pytest_asyncio.fixture(scope="session")
@@ -44,15 +72,78 @@ async def client():
 async def setup_and_teardown():
     app.dependency_overrides[get_session] = get_session_override
 
-    # Mock Redis calls for testing environment
+    from Backend.app.api import dependencies as deps_module
+    from Backend.app.api.routers import admin as admin_router
+    from Backend.app.api.routers import delivery_partner as partner_router
+    from Backend.app.api.routers import seller as seller_router
     from Backend.app.database import redis as redis_module
-    redis_module.is_jti_blacklisted = AsyncMock(return_value=False)
-    redis_module.add_jti_to_blacklist = AsyncMock()
-    redis_module.add_shipment_verification_code = AsyncMock()
-    redis_module.get_shipment_verification_code = AsyncMock(return_value="123456")
+    from Backend.app.services import shipment as shipment_service
+    from Backend.app.services import shipment_event as event_service
+    from Backend.app.worker import tasks as worker_tasks
+
+    async def fake_add_jti(jti: str, ttl: int = 604800):
+        redis_state.blacklist[jti] = ttl
+
+    async def fake_is_jti_blacklisted(jti: str) -> bool:
+        return jti in redis_state.blacklist
+
+    async def fake_add_otp(id, code: int, ttl: int = 1800):
+        redis_state.otps[str(id)] = str(code)
+
+    async def fake_get_otp(id) -> str | None:
+        return redis_state.otps.get(str(id))
+
+    async def fake_delete_otp(id) -> None:
+        redis_state.otps.pop(str(id), None)
+
+    async def fake_acquire_lock(key: str, token: str, ttl: int = 30) -> bool:
+        if key in redis_state.locks:
+            return False
+        redis_state.locks[key] = token
+        return True
+
+    async def fake_release_lock(key: str, token: str) -> bool:
+        if redis_state.locks.get(key) == token:
+            del redis_state.locks[key]
+            return True
+        return False
+
+    # Patch module references
+    redis_module.add_jti_to_blacklist = fake_add_jti
+    redis_module.is_jti_blacklisted = fake_is_jti_blacklisted
+    redis_module.add_shipment_verification_code = fake_add_otp
+    redis_module.get_shipment_verification_code = fake_get_otp
+    redis_module.delete_shipment_verification_code = fake_delete_otp
+    redis_module.acquire_dispatch_lock = fake_acquire_lock
+    redis_module.release_dispatch_lock = fake_release_lock
+
+    deps_module.is_jti_blacklisted = fake_is_jti_blacklisted
+    seller_router.add_jti_to_blacklist = fake_add_jti
+    partner_router.add_jti_to_blacklist = fake_add_jti
+    admin_router.add_jti_to_blacklist = fake_add_jti
+
+    event_service.add_shipment_verification_code = fake_add_otp
+    shipment_service.get_shipment_verification_code = fake_get_otp
+    shipment_service.delete_shipment_verification_code = fake_delete_otp
+    shipment_service.acquire_dispatch_lock = fake_acquire_lock
+    shipment_service.release_dispatch_lock = fake_release_lock
+
+    # Prevent real SMTP / Twilio / Celery broker calls during tests
+    worker_tasks.send_email_with_template.delay = MagicMock()
+    worker_tasks.send_sms.delay = MagicMock()
+    worker_tasks.send_mail.delay = MagicMock()
 
     async with engine.begin() as connection:
-        from Backend.app.database.models import DeliveryPartner, Seller, Shipment  # noqa: F401
+        from Backend.app.database.models import (  # noqa: F401
+            Admin,
+            DeliveryPartner,
+            Location,
+            Review,
+            Seller,
+            Shipment,
+            ShipmentEvent,
+            Tag,
+        )
         await connection.run_sync(SQLModel.metadata.create_all)
 
     async with test_session() as session:
@@ -63,6 +154,7 @@ async def setup_and_teardown():
     async with engine.begin() as connection:
         await connection.run_sync(SQLModel.metadata.drop_all)
 
+    redis_state.reset()
     app.dependency_overrides.clear()
 
 
@@ -90,6 +182,22 @@ async def partner_token(client: AsyncClient):
             "grant_type": "password",
             "username": example.DELIVERY_PARTNER["email"],
             "password": example.DELIVERY_PARTNER["password"],
+        },
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert "access_token" in data
+    return data["access_token"]
+
+
+@pytest_asyncio.fixture(scope="session")
+async def admin_token(client: AsyncClient):
+    response = await client.post(
+        "/admin/token",
+        data={
+            "grant_type": "password",
+            "username": example.ADMIN["email"],
+            "password": example.ADMIN["password"],
         },
     )
     assert response.status_code == 200

@@ -33,6 +33,10 @@ tags_metadata = [
             "name": APITag.PARTNER.value,
             "description": "Operations related to delivery partner.",
         },
+        {
+            "name": APITag.ADMIN.value,
+            "description": "Administrative oversight operations.",
+        },
     ]
 
 

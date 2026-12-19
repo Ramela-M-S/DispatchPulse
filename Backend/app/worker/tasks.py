@@ -50,7 +50,12 @@ app = Celery(
 )
 
 
-@app.task
+@app.task(
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_jitter=True,
+    max_retries=3,
+)
 def send_mail(
     recipients: list[str],
     subject: str,
@@ -67,7 +72,12 @@ def send_mail(
     return "Message Sent!"
 
 
-@app.task
+@app.task(
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_jitter=True,
+    max_retries=3,
+)
 def send_email_with_template(
         recipients: list[EmailStr],
         subject: str,
@@ -88,7 +98,12 @@ def send_email_with_template(
     return "Message Sent!"
 
 
-@app.task
+@app.task(
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_jitter=True,
+    max_retries=3,
+)
 def send_sms(to: str, body: str):
     twilio_client.messages.create(
         from_=notification_settings.TWILIO_NUMBER,

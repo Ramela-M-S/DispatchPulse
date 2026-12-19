@@ -1,9 +1,7 @@
-import asyncio
-import random
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, Header, Request
 from fastapi.templating import Jinja2Templates
 
 from Backend.app.api.tag import APITag
@@ -55,20 +53,20 @@ async def get_tracking(request: Request, id: UUID, service: ShipmentServiceDep):
 ### Read a shipment by id
 @router.get("/", response_model=ShipmentRead)
 async def get_shipment(id: UUID, service: ShipmentServiceDep):
-    # Simluate delay
-    await asyncio.sleep(random.randint(1, 3))
+   
     # Check for shipment with given id
     return await service.get(id)
 
 
-### Create a new shipment
+### Create a new shipment (supports Idempotency-Key header to prevent duplicates on retry)
 @router.post("/", response_model=ShipmentRead)
 async def submit_shipment(
     seller: SellerDep,
     shipment: ShipmentCreate,
     service: ShipmentServiceDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=128)] = None,
 ):
-    return await service.add(shipment, seller)
+    return await service.add(shipment, seller, idempotency_key=idempotency_key)
 
 
 ### Update fields of a shipment
@@ -103,9 +101,10 @@ async def update_shipment(
 async def add_tag_to_shipment(
     id: UUID,
     tag_name: TagName,
+    seller: SellerDep,
     service: ShipmentServiceDep,
 ):
-    return await service.add_tag(id, tag_name)
+    return await service.add_tag(id, tag_name, seller=seller)
 
 
 ### Remove a tag from a shipment
@@ -113,9 +112,10 @@ async def add_tag_to_shipment(
 async def remove_tag_from_shipment(
     id: UUID,
     tag_name: TagName,
+    seller: SellerDep,
     service: ShipmentServiceDep,
 ):
-    return await service.remove_tag(id, tag_name)
+    return await service.remove_tag(id, tag_name, seller=seller)
 
 
 ### Cancel a shipment by id

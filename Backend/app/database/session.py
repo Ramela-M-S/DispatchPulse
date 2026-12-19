@@ -15,7 +15,16 @@ engine = create_async_engine(
 
 async def create_db_tables():
     async with engine.begin() as connection:
-        from Backend.app.database.models import Shipment, Seller # noqa: F401
+        from Backend.app.database.models import (  # noqa: F401
+            Admin,
+            DeliveryPartner,
+            Location,
+            Review,
+            Seller,
+            Shipment,
+            ShipmentEvent,
+            Tag,
+        )
         await connection.run_sync(SQLModel.metadata.create_all)
 
 

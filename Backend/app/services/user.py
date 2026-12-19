@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from Backend.app.config import app_settings
 from Backend.app.core.exceptions import BadCredentials, BadPassword, ClientNotVerified, InvalidToken, EntityAlreadyExists
-from Backend.app.database.models import User
+from Backend.app.database.models import User, UserRole
 from Backend.app.utils import (
     decode_url_safe_token,
     generate_access_token,
@@ -25,9 +25,10 @@ password_context = CryptContext(
 
 
 class UserService(BaseService):
-    def __init__(self, model: User, session: AsyncSession):
+    def __init__(self, model: User, session: AsyncSession, role: UserRole | None = None):
         self.model = model
         self.session = session
+        self.role = role
 
     async def _add_user(self, data: dict, router_prefix: str) -> User:
         existing_user = await self._get_by_email(data["email"])
@@ -51,7 +52,7 @@ class UserService(BaseService):
         # Send registration email with verification link
         send_email_with_template.delay(
             recipients=[user.email],
-            subject="Verify Your Account With FastShip",
+            subject="Verify Your Account With DispatchPulse",
             context={
                 "username": user.name,
                 "verification_url": f"http://{app_settings.APP_DOMAIN}/{router_prefix}/verify?token={token}"
@@ -81,7 +82,6 @@ class UserService(BaseService):
     async def _generate_token(self, email, password) -> str:
         # Validate the credentials
         user = await self._get_by_email(email)
-        print(password)
 
         if user is None or not password_context.verify(
             password,
@@ -92,14 +92,16 @@ class UserService(BaseService):
         if not user.email_verified:
             raise ClientNotVerified()
 
-        return generate_access_token(
-            data={
-                "user": {
-                    "name": user.name,
-                    "id": str(user.id),
-                },
-            }
-        )
+        payload = {
+            "user": {
+                "name": user.name,
+                "id": str(user.id),
+            },
+        }
+        if self.role is not None:
+            payload["role"] = self.role.value
+
+        return generate_access_token(data=payload)
 
     async def send_password_reset_link(self, email, router_prefix):
         user = await self._get_by_email(email)
@@ -110,7 +112,7 @@ class UserService(BaseService):
 
         send_email_with_template.delay(
             recipients=[user.email],
-            subject="FastShip Account Password Reset",
+            subject="DispatchPulse Account Password Reset",
             context={
                 "username": user.name,
                 "reset_url": f"http://{app_settings.APP_DOMAIN}{router_prefix}/reset_password_form?token={token}",

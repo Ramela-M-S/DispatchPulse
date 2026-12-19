@@ -1,3 +1,4 @@
+import time
 from typing import Annotated, Literal
 
 
@@ -169,5 +170,6 @@ async def reset_password(
 async def logout_delivery_partner(
     token_data: Annotated[dict, Depends(get_partner_access_token)],
 ):
-    await add_jti_to_blacklist(token_data["jti"])
+    remaining_ttl = max(1, int(token_data["exp"] - time.time()))
+    await add_jti_to_blacklist(token_data["jti"], ttl=remaining_ttl)
     return {"detail": "Successfully logged out"}

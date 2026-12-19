@@ -3,7 +3,7 @@ from fastapi.responses import JSONResponse
 
 
 class FastShipError(Exception):
-    """Base exception for all exceptions in fastship api"""
+    """Base exception for all exceptions in DispatchPulse API"""
     # status_code to be returned for this exception
     # when it is handled
     status = status.HTTP_400_BAD_REQUEST
@@ -65,6 +65,18 @@ class DeliveryPartnerCapacityExceeded(FastShipError):
     """Delivery partner has reached their max handling capacity"""
 
     status = status.HTTP_406_NOT_ACCEPTABLE
+
+
+class DuplicateRequest(FastShipError):
+    """A duplicate request with the same idempotency key is already in progress"""
+
+    status = status.HTTP_409_CONFLICT
+
+
+class InvalidStateTransition(FastShipError):
+    """Shipment cannot transition from its current status to the requested status"""
+
+    status = status.HTTP_409_CONFLICT
 
 
 def _get_handler(status: int, detail: str):

@@ -18,11 +18,10 @@ class ShipmentEventService(BaseService):
         location: int = None,
         status: ShipmentStatus = ShipmentStatus.placed,
         description: str = None,
+        commit: bool = True,
+        notify: bool = True,
     ) -> ShipmentEvent:
-
-
-        location = shipment.destination
-        status = status
+        location = location if location is not None else shipment.destination
 
         new_event = ShipmentEvent(
             location=location,
@@ -36,9 +35,16 @@ class ShipmentEventService(BaseService):
             shipment_id=shipment.id,
         )
 
-        await self._notify(shipment, status)
+        if commit:
+            saved_event = await self._add(new_event)
+        else:
+            self.session.add(new_event)
+            saved_event = new_event
 
-        return await self._add(new_event)
+        if notify:
+            await self._notify(shipment, status)
+
+        return saved_event
 
     async def get_latest_event(self, shipment: Shipment):
         timeline = shipment.timeline

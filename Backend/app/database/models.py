@@ -3,10 +3,15 @@ from enum import Enum
 from uuid import UUID, uuid4
 
 from pydantic import EmailStr
-from sqlalchemy import String
-from sqlalchemy.dialects import postgresql
+from sqlalchemy import DateTime, String, UniqueConstraint, Uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Column, Field, Relationship, SQLModel, select
+
+
+class UserRole(str, Enum):
+    SELLER = "seller"
+    PARTNER = "partner"
+    ADMIN = "admin"
 
 
 class TagName(str, Enum):
@@ -33,6 +38,26 @@ class ShipmentStatus(str, Enum):
     cancelled = "cancelled"
 
 
+ALLOWED_STATUS_TRANSITIONS: dict[ShipmentStatus, set[ShipmentStatus]] = {
+    ShipmentStatus.placed: {
+        ShipmentStatus.in_transit,
+        ShipmentStatus.out_for_delivery,
+        ShipmentStatus.cancelled,
+    },
+    ShipmentStatus.in_transit: {
+        ShipmentStatus.in_transit,
+        ShipmentStatus.out_for_delivery,
+        ShipmentStatus.cancelled,
+    },
+    ShipmentStatus.out_for_delivery: {
+        ShipmentStatus.delivered,
+        ShipmentStatus.cancelled,
+    },
+    ShipmentStatus.delivered: set(),
+    ShipmentStatus.cancelled: set(),
+}
+
+
 class ShipmentTag(SQLModel, table=True):
     __tablename__ = "shipment_tag"
 
@@ -51,7 +76,7 @@ class Tag(SQLModel, table=True):
 
     id: UUID = Field(
         sa_column=Column(
-            postgresql.UUID,
+            Uuid,
             default=uuid4,
             primary_key=True,
         )
@@ -68,17 +93,24 @@ class Tag(SQLModel, table=True):
 
 class Shipment(SQLModel, table=True):
     __tablename__ = "shipment"
+    __table_args__ = (
+        UniqueConstraint(
+            "seller_id",
+            "idempotency_key",
+            name="uq_shipment_seller_idempotency_key",
+        ),
+    )
 
     id: UUID = Field(
         sa_column=Column(
-            postgresql.UUID,
+            Uuid,
             default=uuid4,
             primary_key=True,
         )
     )
     created_at: datetime = Field(
         sa_column=Column(
-            postgresql.TIMESTAMP,
+            DateTime,
             default=datetime.now,
         )
     )
@@ -90,10 +122,15 @@ class Shipment(SQLModel, table=True):
     weight: float = Field(le=25)
     destination: int
     estimated_delivery: datetime | None
+    status: ShipmentStatus = Field(default=ShipmentStatus.placed, index=True)
+    idempotency_key: str | None = Field(default=None, max_length=128, index=True)
 
     timeline: list["ShipmentEvent"] = Relationship(
         back_populates="shipment",
-        sa_relationship_kwargs={"lazy": "selectin"},
+        sa_relationship_kwargs={
+            "lazy": "selectin",
+            "order_by": "ShipmentEvent.created_at",
+        },
     )
 
     seller_id: UUID = Field(foreign_key="seller.id")
@@ -119,24 +156,20 @@ class Shipment(SQLModel, table=True):
         sa_relationship_kwargs={"lazy": "immediate"},
     )
 
-    @property
-    def status(self):
-        return self.timeline[-1].status if len(self.timeline) > 0 else None
-
 
 class ShipmentEvent(SQLModel, table=True):
     __tablename__ = "shipment_event"
 
     id: UUID = Field(
         sa_column=Column(
-            postgresql.UUID,
+            Uuid,
             default=uuid4,
             primary_key=True,
         )
     )
     created_at: datetime = Field(
         sa_column=Column(
-            postgresql.TIMESTAMP,
+            DateTime,
             default=datetime.now,
         )
     )
@@ -163,19 +196,37 @@ class User(SQLModel):
     )
 
 
-class Seller(User, table=True):
-    __tablename__ = "seller"
+class Admin(User, table=True):
+    __tablename__ = "admin"
 
     id: UUID = Field(
         sa_column=Column(
-            postgresql.UUID,
+            Uuid,
             default=uuid4,
             primary_key=True,
         )
     )
     created_at: datetime = Field(
         sa_column=Column(
-            postgresql.TIMESTAMP,
+            DateTime,
+            default=datetime.now,
+        )
+    )
+
+
+class Seller(User, table=True):
+    __tablename__ = "seller"
+
+    id: UUID = Field(
+        sa_column=Column(
+            Uuid,
+            default=uuid4,
+            primary_key=True,
+        )
+    )
+    created_at: datetime = Field(
+        sa_column=Column(
+            DateTime,
             default=datetime.now,
         )
     )
@@ -207,14 +258,14 @@ class DeliveryPartner(User, table=True):
 
     id: UUID = Field(
         sa_column=Column(
-            postgresql.UUID,
+            Uuid,
             default=uuid4,
             primary_key=True,
         )
     )
     created_at: datetime = Field(
         sa_column=Column(
-            postgresql.TIMESTAMP,
+            DateTime,
             default=datetime.now,
         )
     )
@@ -240,7 +291,7 @@ class DeliveryPartner(User, table=True):
             shipment
             for shipment in self.shipments
             if shipment.status != ShipmentStatus.delivered
-            or shipment.status != ShipmentStatus.cancelled
+            and shipment.status != ShipmentStatus.cancelled
         ]
 
     @property
@@ -270,14 +321,14 @@ class Review(SQLModel, table=True):
 
     id: UUID = Field(
         sa_column=Column(
-            postgresql.UUID,
+            Uuid,
             default=uuid4,
             primary_key=True,
         )
     )
     created_at: datetime = Field(
         sa_column=Column(
-            postgresql.TIMESTAMP,
+            DateTime,
             default=datetime.now,
         )
     )
